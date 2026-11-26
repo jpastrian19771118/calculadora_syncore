@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block head %}
+<style>
+  .wrap{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;width:min(780px,100%)}
+  .calc,.hist{flex:1 1 300px}
+  .top{display:flex;justify-content:space-between;align-items:baseline}
+  .top a{color:var(--muted);font-size:.85rem}
+  #display{font-size:1.6rem;text-align:right;padding:14px;margin:0 0 12px;font-variant-numeric:tabular-nums}
+  .keys{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .keys .op{background:#fde3d3}
+  .keys .eq{grid-column:span 4}
+  #historial{list-style:none;padding:0;margin:0 0 12px;max-height:340px;overflow:auto}
+  #historial li{padding:8px 0;border-bottom:1px solid #eee;display:flex;justify-content:space-between;gap:12px;font-variant-numeric:tabular-nums}
+  #historial .r{font-weight:600}
+  #historial .vacio{color:var(--muted);border:0}
+  .acciones{display:flex;gap:8px}.acciones button{flex:1}
+</style>
+{% endblock %}
+{% block body %}
+<div class="wrap">
+  <section class="card calc">
+    <div class="top"><h1>Calculadora</h1><a href="/logout">Salir ({{ usuario }})</a></div>
+    <input id="display" autocomplete="off" placeholder="0" aria-label="Expresión">
+    <div class="keys">
+      {% for k in ["C","⌫","(",")","7","8","9","/","4","5","6","*","1","2","3","-","0",".","%","+"] %}
+      <button type="button" data-k="{{ k }}" class="{{ 'op' if k in ['C','⌫','(',')','/','*','-','+','%'] else '' }}">{{ k }}</button>
+      {% endfor %}
+      <button type="button" data-k="=" class="primary eq">=</button>
+    </div>
+    <p id="msg" class="msg"></p>
+  </section>
+
+  <section class="card hist">
+    <h1>Historial</h1>
+    <ul id="historial"></ul>
+    <div class="acciones">
+      <button id="guardar" class="primary" type="button">Guardar (.json)</button>
+      <button id="limpiar" type="button">Limpiar</button>
+    </div>
+  </section>
+</div>
+
+<script>
+  const display = document.getElementById('display');
+  const lista = document.getElementById('historial');
+  const msg = document.getElementById('msg');
+  let items = [];
+
+  async function api(url, opts = {}) {
+    const r = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
+    if (r.status === 401) { location.href = '/login'; throw new Error('Sesión expirada'); }
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || 'Error');
+    return data;
+  }
+
+  function aviso(texto, tipo = 'ok') { msg.textContent = texto; msg.className = 'msg ' + tipo; }
+
+  function render() {
+    lista.replaceChildren();
+    if (!items.length) {
+      const li = document.createElement('li'); li.className = 'vacio'; li.textContent = 'Sin operaciones';
+      lista.append(li); return;
+    }
+    [...items].reverse().forEach(reg => {
+      const li = document.createElement('li');
+      const e = document.createElement('span'); e.textContent = reg.expresion + ' =';
+      const r = document.createElement('span'); r.className = 'r'; r.textContent = reg.resultado;
+      li.append(e, r); lista.append(li);
+    });
+  }
+
+  async function calcular() {
+    const expresion = display.value.trim();
+    if (!expresion) return;
+    try {
+      const reg = await api('/api/calcular', { method: 'POST', body: JSON.stringify({ expresion }) });
+      display.value = reg.resultado; items.push(reg); render(); aviso('');
+    } catch (e) { aviso(e.message, 'err'); }
+  }
+
+  function press(k) {
+    if (k === 'C') display.value = '';
+    else if (k === '⌫') display.value = display.value.slice(0, -1);
+    else if (k === '=') calcular();
+    else display.value += k;
+    display.focus();
+  }
+
+  document.querySelectorAll('[data-k]').forEach(b => b.addEventListener('click', () => press(b.dataset.k)));
+  display.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); calcular(); } });
+
+  document.getElementById('guardar').addEventListener('click', async () => {
+    try { const r = await api('/api/guardar', { method: 'POST' }); aviso(`Guardado en ${r.archivo} (${r.registros} registros)`); }
+    catch (e) { aviso(e.message, 'err'); }
+  });
+
+  document.getElementById('limpiar').addEventListener('click', async () => {
+    try { await api('/api/historial', { method: 'DELETE' }); items = []; render(); aviso('Historial limpiado'); }
+    catch (e) { aviso(e.message, 'err'); }
+  });
+
+  api('/api/historial').then(d => { items = d; render(); }).catch(e => aviso(e.message, 'err'));
+  display.focus();
+</script>
+{% endblock %}

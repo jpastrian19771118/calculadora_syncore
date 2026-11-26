@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block body %}
+<form class="card" method="post" action="/login" style="width:min(340px,100%)">
+  <h1>Calculadora Syncore</h1>
+  <label>Usuario
+    <input name="usuario" autocomplete="username" required autofocus>
+  </label>
+  <label>Clave
+    <input name="clave" type="password" autocomplete="current-password" required>
+  </label>
+  <button class="primary" type="submit" style="width:100%">Ingresar</button>
+  {% if error %}<p class="msg err">{{ error }}</p>{% endif %}
+</form>
+{% endblock %}
