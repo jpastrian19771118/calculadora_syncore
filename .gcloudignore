@@ -1,0 +1,13 @@
+# Archivos excluidos al subir el código a Cloud Build (gcloud run deploy --source .)
+.git/
+.gitignore
+.gitattributes
+.gcloudignore
+.venv/
+__pycache__/
+*.pyc
+historial/
+.env
+.vscode/
+.idea/
+README.md

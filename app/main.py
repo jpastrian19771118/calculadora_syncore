@@ -1,4 +1,4 @@
-import json
+import logging
 import os
 import secrets
 from datetime import datetime
@@ -11,21 +11,40 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
+from . import storage
 from .calculator import evaluar
 
+log = logging.getLogger("uvicorn.error")
+
 BASE_DIR = Path(__file__).resolve().parent
-HIST_DIR = Path(os.getenv("HISTORY_DIR", BASE_DIR.parent / "historial"))
+EN_CLOUD_RUN = bool(os.getenv("K_SERVICE"))  # Cloud Run inyecta K_SERVICE automáticamente
+
 APP_USER = os.getenv("APP_USER", "syncore")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "Calc-Syncore-2026")
 SECRET_KEY = os.getenv("SECRET_KEY", secrets.token_urlsafe(32))
+SESSION_HTTPS_ONLY = os.getenv("SESSION_HTTPS_ONLY", str(EN_CLOUD_RUN)).lower() == "true"
 TZ = ZoneInfo(os.getenv("APP_TZ", "America/Santiago"))
 
+# Fail-fast: en Cloud Run no se permiten credenciales por defecto ni guardar en disco efímero.
+if EN_CLOUD_RUN:
+    faltantes = [v for v in ("APP_PASSWORD", "SECRET_KEY", "GCS_BUCKET") if not os.getenv(v)]
+    if faltantes:
+        raise RuntimeError(f"Variables requeridas en Cloud Run no definidas: {', '.join(faltantes)}")
+
 app = FastAPI(title="Calculadora Syncore")
-app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, same_site="lax", max_age=8 * 3600)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=SECRET_KEY,
+    same_site="lax",
+    https_only=SESSION_HTTPS_ONLY,
+    max_age=8 * 3600,
+)
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
 
-# Historial en memoria por usuario (válido con 1 worker de Uvicorn)
+# Historial de la sesión en memoria por usuario (requiere 1 instancia / 1 worker).
 HISTORIAL: dict[str, list[dict]] = {}
+
+log.info("Destino de exportación de historiales: %s", storage.backend())
 
 
 class CalculoIn(BaseModel):
@@ -39,8 +58,8 @@ def usuario_actual(request: Request) -> str:
     return usuario
 
 
-def ahora() -> str:
-    return datetime.now(TZ).isoformat(timespec="seconds")
+def ahora() -> datetime:
+    return datetime.now(TZ)
 
 
 # ---------- UI ----------
@@ -88,7 +107,11 @@ def calcular(payload: CalculoIn, usuario: str = Depends(usuario_actual)):
         resultado = evaluar(payload.expresion)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    registro = {"fecha": ahora(), "expresion": payload.expresion, "resultado": resultado}
+    registro = {
+        "fecha": ahora().isoformat(timespec="seconds"),
+        "expresion": payload.expresion,
+        "resultado": resultado,
+    }
     HISTORIAL.setdefault(usuario, []).append(registro)
     return registro
 
@@ -109,14 +132,24 @@ def guardar(usuario: str = Depends(usuario_actual)):
     operaciones = HISTORIAL.get(usuario, [])
     if not operaciones:
         raise HTTPException(status_code=400, detail="No hay operaciones para guardar")
-    HIST_DIR.mkdir(parents=True, exist_ok=True)
-    marca = datetime.now(TZ).strftime("%Y%m%d_%H%M%S")
-    archivo = HIST_DIR / f"historial_{usuario}_{marca}.json"
+
+    momento = ahora()
+    # Particionado estilo Hive (fecha=YYYY-MM-DD) para facilitar consumo posterior (BigQuery, etc.)
+    ruta = (
+        f"fecha={momento:%Y-%m-%d}/"
+        f"historial_{usuario}_{momento:%Y%m%d_%H%M%S}_{secrets.token_hex(3)}.json"
+    )
     contenido = {
         "usuario": usuario,
-        "exportado_en": ahora(),
+        "exportado_en": momento.isoformat(timespec="seconds"),
         "total_operaciones": len(operaciones),
         "operaciones": operaciones,
     }
-    archivo.write_text(json.dumps(contenido, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"archivo": f"historial/{archivo.name}", "registros": len(operaciones)}
+    try:
+        ubicacion = storage.guardar_json(ruta, contenido)
+    except Exception:
+        log.exception("Error al guardar historial de %s", usuario)
+        raise HTTPException(status_code=502, detail="No se pudo guardar el historial")
+
+    log.info("Historial guardado: %s (%d registros)", ubicacion, len(operaciones))
+    return {"archivo": ubicacion, "registros": len(operaciones)}
